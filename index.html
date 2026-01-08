@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stoc Rapid - Introducere Curată</title>
+    <script src="https://unpkg.com/dexie/dist/dexie.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+    <style>
+        :root { --primary: #2c3e50; --accent: #3498db; --danger: #e74c3c; --success: #27ae60; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 10px; background: #f4f7f6; }
+        .card { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); max-width: 1200px; margin: auto; }
+        
+        .table-responsive { width: 100%; overflow-x: auto; border: 1px solid #ddd; border-radius: 8px; max-height: 75vh; }
+        table { width: 100%; border-collapse: collapse; min-width: 850px; table-layout: fixed; }
+        th { background: var(--primary); color: white; position: sticky; top: 0; z-index: 10; padding: 12px; font-size: 0.9em; }
+        td { border-bottom: 1px solid #eee; padding: 8px; }
+
+        .col-nume { width: 45%; } .col-qty { width: 25%; } .col-exp { width: 20%; } .col-act { width: 10%; }
+
+        .qty-group { display: flex; gap: 8px; justify-content: center; align-items: center; }
+        .qty-input { 
+            width: 60px; 
+            padding: 10px; 
+            border: 2px solid #eee; 
+            border-radius: 6px; 
+            text-align: center; 
+            font-weight: bold; 
+            font-size: 16px;
+            transition: border-color 0.2s;
+        }
+        .qty-input:focus { border-color: var(--accent); outline: none; background: #f0f8ff; }
+        .qty-frac { color: var(--accent); }
+
+        .input-nume { width: 100%; border: none; background: transparent; font-size: 15px; outline: none; padding: 5px; font-weight: 500; }
+        .input-nume:focus { background: #f9f9f9; border-radius: 4px; }
+
+        .btn { padding: 10px 15px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; color: white; }
+        .btn-undo { background: #7f8c8d; } .btn-add { background: var(--accent); } .btn-export { background: var(--success); }
+        .search-box { width: 100%; padding: 15px; margin-bottom: 15px; border: 2px solid var(--accent); border-radius: 8px; font-size: 16px; }
+
+        tr.expirat { background: #fff0f0; } 
+        .label-sub { font-size: 0.7em; color: #7f8c8d; display: block; margin-top: 4px; font-weight: 600; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+        <h2 style="margin:0; color:var(--primary);">📦 Gestiune Stoc</h2>
+        <button id="undoBtn" class="btn btn-undo" onclick="undo()" disabled>↩ Undo</button>
+    </div>
+    
+    <div style="display:flex; gap:10px; margin-bottom:15px; flex-wrap:wrap;">
+        <button class="btn btn-add" onclick="adaugaProdusNou()">➕ Produs Nou</button>
+        <input type="file" id="fileInput" accept=".xlsx, .xls" style="max-width:150px;"/>
+        <button class="btn btn-export" onclick="exportaExcel()">📥 Export</button>
+        <button class="btn" style="background:var(--danger)" onclick="stergeTot()"⚠️ Golire</button>
+    </div>
+
+    <input type="text" id="searchInput" class="search-box" placeholder="🔎 Caută produs..." oninput="debouncedAfisare()">
+
+    <div class="table-responsive">
+        <table>
+            <thead>
+                <tr>
+                    <th class="col-nume" onclick="seteazaSortare('nume')" style="cursor:pointer">Produs ↕</th>
+                    <th class="col-qty">Cantitate (Întregi / Fracții)</th>
+                    <th class="col-exp" onclick="seteazaSortare('dataExpirare')" style="cursor:pointer">Expirare ↕</th>
+                    <th class="col-act">Acțiuni</th>
+                </tr>
+            </thead>
+            <tbody id="listaCorp"></tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+    const db = new Dexie("GestiuneStocDB");
+    db.version(1).stores({ produse: '++id, nume, cantitateInt, cantitateFrac, dataExpirare, ordine' });
+
+    let ultimaStare = null;
+    let campSortare = 'ordine';
+    let directieSortare = 'asc';
+    let timeoutCautare = null;
+
+    function debouncedAfisare() {
+        clearTimeout(timeoutCautare);
+        timeoutCautare = setTimeout(afiseaza, 150);
+    }
+
+    async function afiseaza() {
+        const query = document.getElementById('searchInput').value.toLowerCase();
+        let produse = await db.produse.toArray();
+
+        produse.sort((a, b) => {
+            let valA = a[campSortare] || '';
+            let valB = b[campSortare] || '';
+            if (valA < valB) return directieSortare === 'asc' ? -1 : 1;
+            if (valA > valB) return directieSortare === 'asc' ? 1 : -1;
+            return 0;
+        });
+
+        const corp = document.getElementById('listaCorp');
+        const fragment = document.createDocumentFragment();
+        const azi = new Date();
+
+        produse.forEach(p => {
+            if (query && !p.nume.toLowerCase().includes(query)) return;
+
+            const tr = document.createElement('tr');
+            if (p.dataExpirare && new Date(p.dataExpirare) < azi) tr.className = "expirat";
+
+            tr.innerHTML = `
+                <td class="col-nume">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <button onclick="duplica(${p.id}, ${p.ordine})" style="background:#e1f5fe; border:1px solid #b3e5fc; border-radius:4px; padding:4px 10px; cursor:pointer; font-weight:bold;">+</button>
+                        <input type="text" class="input-nume" value="${p.nume}" onchange="updateDirect(${p.id}, 'nume', this.value)">
+                    </div>
+                </td>
+                <td class="col-qty">
+                    <div class="qty-group">
+                        <div>
+                            <input type="number" class="qty-input" 
+                                value="${p.cantitateInt === 0 ? '' : p.cantitateInt}" 
+                                placeholder="0"
+                                onfocus="this.select()"
+                                onchange="updateDirect(${p.id}, 'cantitateInt', this.value || 0)">
+                            <span class="label-sub">Întregi</span>
+                        </div>
+                        <span style="font-weight:bold; color:#ccc; font-size:20px;">|</span>
+                        <div>
+                            <input type="number" class="qty-input qty-frac" 
+                                value="${p.cantitateFrac === 0 ? '' : p.cantitateFrac}" 
+                                placeholder="0"
+                                onfocus="this.select()"
+                                onchange="updateDirect(${p.id}, 'cantitateFrac', this.value || 0)">
+                            <span class="label-sub">Fracții</span>
+                        </div>
+                    </div>
+                </td>
+                <td class="col-exp">
+                    <input type="date" class="input-date" style="padding:8px; border-radius:4px; border:1px solid #ccc; width:100%;" value="${p.dataExpirare || ''}" onchange="updateDirect(${p.id}, 'dataExpirare', this.value)">
+                </td>
+                <td style="text-align:center;">
+                    <button onclick="sterge(${p.id})" style="background:none; border:none; cursor:pointer; font-size:1.4em;">🗑️</button>
+                </td>
+            `;
+            fragment.appendChild(tr);
+        });
+
+        corp.innerHTML = "";
+        corp.appendChild(fragment);
+    }
+
+    async function updateDirect(id, camp, val) {
+        await salveazaUndo();
+        let v = (camp.includes('cantitate')) ? (parseInt(val) || 0) : val;
+        await db.produse.update(id, { [camp]: v });
+    }
+
+    async function duplica(id, ord) {
+        await salveazaUndo();
+        const p = await db.produse.get(id);
+        const {id: u, ...copie} = p;
+        copie.ordine = ord + 0.001;
+        await db.produse.add(copie);
+        afiseaza();
+    }
+
+    async function adaugaProdusNou() {
+        await salveazaUndo();
+        await db.produse.add({ nume: "Produs nou", cantitateInt: 0, cantitateFrac: 0, dataExpirare: "", ordine: Date.now() });
+        afiseaza();
+    }
+
+    async function salveazaUndo() {
+        ultimaStare = await db.produse.toArray();
+        document.getElementById('undoBtn').disabled = false;
+    }
+
+    async function undo() {
+        if (ultimaStare) {
+            await db.produse.clear();
+            await db.produse.bulkAdd(ultimaStare);
+            ultimaStare = null;
+            document.getElementById('undoBtn').disabled = true;
+            afiseaza();
+        }
+    }
+
+    function seteazaSortare(camp) {
+        if (campSortare === camp) directieSortare = directieSortare === 'asc' ? 'desc' : 'asc';
+        else { campSortare = camp; directieSortare = 'asc'; }
+        afiseaza();
+    }
+
+    async function stergeTot() { if(confirm("Golire listă?")) { await db.produse.clear(); afiseaza(); } }
+    async function sterge(id) { await db.produse.delete(id); afiseaza(); }
+
+    afiseaza();
+</script>
+</body>
+</html>
+
